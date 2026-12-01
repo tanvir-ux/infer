@@ -535,6 +535,43 @@ module Resource = struct
 
   let selector_usage_modeled = StringSet.of_list ["isOpen"; "keys"; "provider"; "selectedKeys"]
 
+  (* [java.nio.channels.DatagramChannel.open] returns a channel that owns a native datagram socket
+     until [close]. [bind], [connect], [disconnect], [receive], [send], [read], [write] and
+     [configureBlocking] do not close it and may throw [IOException]. [socket], [isConnected],
+     [isOpen] and [validOps] do not throw checked exceptions. Left unknown, any of them makes Pulse
+     drop the channel, so a channel that is never closed is not reported. *)
+  let datagram_channel_usage_modeled_throws_IOException =
+    StringSet.of_list
+      [ "bind"
+      ; "configureBlocking"
+      ; "connect"
+      ; "disconnect"
+      ; "getLocalAddress"
+      ; "getOption"
+      ; "getRemoteAddress"
+      ; "join"
+      ; "read"
+      ; "receive"
+      ; "register"
+      ; "send"
+      ; "setOption"
+      ; "write" ]
+
+
+  let datagram_channel_usage_modeled =
+    StringSet.of_list
+      [ "blockingLock"
+      ; "isBlocking"
+      ; "isConnected"
+      ; "isOpen"
+      ; "isRegistered"
+      ; "keyFor"
+      ; "provider"
+      ; "socket"
+      ; "supportedOptions"
+      ; "validOps" ]
+
+
   let use ~exn_class_name : model_no_non_disj =
     let exn = JavaClassName.from_string exn_class_name in
     fun model_data astate ->
@@ -1244,6 +1281,25 @@ let matchers : matcher list =
     |> with_non_disj
   ; +map_context_tenv (PatternMatch.Java.implements "java.nio.channels.Selector")
     &::+ (fun _ proc_name_str -> StringSet.mem proc_name_str Resource.selector_usage_modeled)
+    <>$ any_arg $+...$--> Basic.skip |> with_non_disj
+    (* [DatagramChannel.open] returns a fresh channel that owns a native datagram socket until
+       [close]. It does not go through a modeled constructor, so the channel was never tracked
+       (same gap as [Selector.open]). [bind], [connect], [receive] and [send] may throw
+       [IOException] without closing it. [socket], [isConnected], [isOpen] and [validOps] do not
+       close it either. Left unknown, any of them makes Pulse drop the channel. *)
+  ; +map_context_tenv (PatternMatch.Java.implements "java.nio.channels.DatagramChannel")
+    &:: "open"
+    <>--> Resource.allocate_returned ~exn_class_name:"java.io.IOException"
+            "java.nio.channels.DatagramChannel"
+    |> with_non_disj
+  ; +map_context_tenv (PatternMatch.Java.implements "java.nio.channels.DatagramChannel")
+    &::+ (fun _ proc_name_str ->
+    StringSet.mem proc_name_str Resource.datagram_channel_usage_modeled_throws_IOException )
+    <>$ any_arg
+    $+...$--> Resource.use ~exn_class_name:"java.io.IOException"
+    |> with_non_disj
+  ; +map_context_tenv (PatternMatch.Java.implements "java.nio.channels.DatagramChannel")
+    &::+ (fun _ proc_name_str -> StringSet.mem proc_name_str Resource.datagram_channel_usage_modeled)
     <>$ any_arg $+...$--> Basic.skip |> with_non_disj
     (* [Files.newDirectoryStream] returns a fresh directory stream that holds an open directory
        handle until [close]. It does not go through a modeled constructor, so the stream was never
